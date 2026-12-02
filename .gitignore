@@ -1,0 +1,36 @@
+# Maven / Java
+target/
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+replay_pid*
+
+# Node / Vite Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.local
+
+# Generated Data & Temp Artifacts
+*.parquet
+*.parquet.*
+*.tmp
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.xlsx
+*.csv
+*.csv.gz
+*.ndjson
+*.manifest.json
+*.log
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
