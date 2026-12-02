@@ -96,7 +96,7 @@ export function TopCommandBar({
       </div>
 
       {/* Center: Flat Underline Tab Strip */}
-      <nav className="flex items-center h-full gap-1" aria-label="Çalışma Alanı Sekmeleri">
+      <nav className="flex items-center h-full gap-1 shrink-0" aria-label="Çalışma Alanı Sekmeleri">
         {TABS.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.id;
@@ -105,14 +105,14 @@ export function TopCommandBar({
               key={tab.id}
               type="button"
               onClick={() => onTabChange(tab.id)}
-              className={`relative h-full px-3 flex items-center gap-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
+              className={`relative h-full px-3 flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 active
                   ? 'text-[#ECEEF2]'
                   : 'text-[#9499A6] hover:text-[#ECEEF2] hover:bg-[#1C202B]/50'
               }`}
             >
               <Icon
-                className={`w-3.5 h-3.5 ${active ? 'text-[#3B82F6]' : 'text-[#636875]'}`}
+                className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#3B82F6]' : 'text-[#636875]'}`}
                 strokeWidth={1.5}
               />
               <span>{tab.label}</span>
@@ -138,7 +138,7 @@ export function TopCommandBar({
             placeholder="Tüm sütunlarda ara..."
             disabled={!activeSnapshot}
             aria-label="Global arama"
-            className="h-7 w-56 pl-8 pr-7 bg-[#161922] border border-[#2A2F40] rounded text-[12px] text-[#ECEEF2] placeholder-[#636875] focus:outline-none focus:border-[#3B82F6] disabled:opacity-50"
+            className="h-7 w-40 xl:w-56 pl-8 pr-7 bg-[#161922] border border-[#2A2F40] rounded text-[12px] text-[#ECEEF2] placeholder-[#636875] focus:outline-none focus:border-[#3B82F6] disabled:opacity-50"
           />
           {searchTerm.length > 0 && (
             <button
@@ -159,7 +159,7 @@ export function TopCommandBar({
           type="button"
           onClick={onToggleInspector}
           aria-pressed={isInspectorOpen}
-          className={`h-7 px-2.5 rounded border text-[12px] flex items-center gap-1.5 transition-colors cursor-pointer ${
+          className={`h-7 px-2.5 rounded border text-[12px] whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors cursor-pointer ${
             isInspectorOpen
               ? 'bg-[#192338] border-[#3B82F6]/60 text-[#ECEEF2]'
               : 'bg-[#161922] border-[#2A2F40] text-[#9499A6] hover:bg-[#1C202B] hover:text-[#ECEEF2]'

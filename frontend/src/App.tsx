@@ -119,7 +119,34 @@ function WorkbenchShell() {
     Error,
     CreateSnapshotRequest
   >({
-    mutationFn: (req) => apiClient.createSnapshot(req),
+    mutationFn: async (req) => {
+      const targetRows = req.rowCount ?? 250_000;
+      if (targetRows >= 1_000_000) {
+        let job = await apiClient.createSnapshotJob(req);
+        while (job.status === 'PENDING' || job.status === 'RUNNING') {
+          await new Promise((r) => window.setTimeout(r, 400));
+          job = await apiClient.getSnapshotJob(job.jobId);
+        }
+        if (job.status === 'FAILED' || !job.snapshot) {
+          throw new Error(job.error ?? 'Asenkron snapshot üretimi başarısız');
+        }
+        return job.snapshot;
+      }
+      return apiClient.createSnapshot(req);
+    },
+    onSuccess: (created) => {
+      setSelectedSnapshotId(created.id);
+      void qc.invalidateQueries({ queryKey: ['snapshots'] });
+      void qc.invalidateQueries({ queryKey: ['health'] });
+    },
+  });
+
+  const uploadSnapshotMutation = useMutation<
+    CreateSnapshotResponse,
+    Error,
+    { file: File; options?: { name?: string; sheetName?: string } }
+  >({
+    mutationFn: ({ file, options }) => apiClient.uploadSnapshotFile(file, options),
     onSuccess: (created) => {
       setSelectedSnapshotId(created.id);
       void qc.invalidateQueries({ queryKey: ['snapshots'] });
@@ -305,6 +332,7 @@ function WorkbenchShell() {
         isOpen={isNewSnapshotOpen}
         onClose={() => setIsNewSnapshotOpen(false)}
         onCreate={(req) => createSnapshotMutation.mutateAsync(req)}
+        onUploadFile={(file, options) => uploadSnapshotMutation.mutateAsync({ file, options })}
       />
 
       <ExportModal

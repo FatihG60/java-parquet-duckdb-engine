@@ -45,9 +45,11 @@ sequenceDiagram
 | `GET /api/health` | Sunucu durumu | `duckDbVersion`, `javaVersion`, `availableProcessors`, `snapshotCount` |
 | `GET /api/snapshots` | Mevcut snapshot listesi | Açılışta otomatik `orders-250k` (250K satır, ZSTD) hazır gelir |
 | `POST /api/snapshots` | Yeni sentetik snapshot üret | `{ name, rowCount, sortBy, rowGroupSize, compression }` (`201 Created`) |
+| `POST /api/snapshots/jobs` | Büyük snapshot üretimi (async) | `202 Accepted` → `GET /api/snapshots/jobs/{jobId}` ile polling |
+| `POST /api/snapshots/upload` | Yerel dosya yükle (`.parquet`/`.xlsx`/`.csv`) | Ham ikili gövde (`<= 100 MB`) + `X-File-Name`, opsiyonel `X-Snapshot-Name`, `X-Sheet-Name` |
 | `DELETE /api/snapshots/{id}` | Snapshot sil | `204 No Content` |
 | `POST /api/snapshots/{id}/query` | Filtre + Arama + Sırala + Sayfala | Projection pushdown + `KEYSET`/`OFFSET` + opsiyonel `EXPLAIN` |
-| `POST /api/snapshots/{id}/group` | Gruplama ve Agregasyon | `COUNT`, `COUNT_DISTINCT`, `SUM`, `AVG`, `MIN`, `MAX` + Drill-Down |
+| `POST /api/snapshots/{id}/group` | Gruplama, Agregasyon ve `HAVING` | `COUNT`, `COUNT_DISTINCT`, `SUM`, `AVG`, `MIN`, `MAX` + `having` AST + Drill-Down |
 | `POST /api/snapshots/{id}/facets` | Sütun değer dağılımları | Filter dropdown'u açıldığında lazy çağrılır |
 | `GET /api/snapshots/{id}/metadata` | Parquet iç yapısı | `overview`, `parquet_schema` ve satır grubu `zone-map` min/max istatistikleri |
 | `POST /api/snapshots/{id}/export` | Doğrudan O(1)-RAM indirme | `XLSX`, `XLSX_DUCKDB`, `CSV`, `CSV_TURKISH_EXCEL`, `CSV_GZIP`, `PARQUET_ZSTD`, `NDJSON` |
@@ -96,6 +98,12 @@ sequenceDiagram
     { "column": "amount", "agg": "SUM", "alias": "total_amount" },
     { "column": "amount", "agg": "AVG", "alias": "avg_amount" }
   ],
+  "having": {
+    "operator": "AND",
+    "children": [
+      { "column": "order_count", "op": "GTE", "values": [10] }
+    ]
+  },
   "sort": [{ "column": "total_amount", "dir": "DESC" }],
   "limit": 100
 }

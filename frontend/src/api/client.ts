@@ -14,6 +14,7 @@ import type {
   ListSnapshotsResponse,
   QuerySnapshotRequest,
   QuerySnapshotResponse,
+  SnapshotJobStatus,
   SnapshotMetadataResponse,
 } from './types.ts';
 
@@ -282,6 +283,92 @@ export const apiClient = {
     signal?: AbortSignal
   ): Promise<CreateSnapshotResponse> {
     return requestJson<CreateSnapshotResponse>('POST', '/api/snapshots', req, signal);
+  },
+
+  createSnapshotJob(
+    req: CreateSnapshotRequest,
+    signal?: AbortSignal
+  ): Promise<SnapshotJobStatus> {
+    return requestJson<SnapshotJobStatus>('POST', '/api/snapshots/jobs', req, signal);
+  },
+
+  getSnapshotJob(jobId: string, signal?: AbortSignal): Promise<SnapshotJobStatus> {
+    return requestJson<SnapshotJobStatus>(
+      'GET',
+      `/api/snapshots/jobs/${encodeURIComponent(jobId)}`,
+      undefined,
+      signal
+    );
+  },
+
+  async uploadSnapshotFile(
+    file: File,
+    options?: { name?: string; sheetName?: string },
+    signal?: AbortSignal
+  ): Promise<CreateSnapshotResponse> {
+    const url = '/api/snapshots/upload';
+    const start = performance.now();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name),
+    };
+    if (options?.name?.trim()) {
+      headers['X-Snapshot-Name'] = encodeURIComponent(options.name.trim());
+    }
+    if (options?.sheetName?.trim()) {
+      headers['X-Sheet-Name'] = encodeURIComponent(options.sheetName.trim());
+    }
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: file,
+        signal,
+      });
+      const elapsedMs = Math.round(performance.now() - start);
+      const text = await response.text();
+      let parsed: unknown = null;
+      if (text.length > 0) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      }
+      if (!response.ok) {
+        const errPayload = parsed as Partial<ApiErrorPayload> | null;
+        const code = errPayload?.error ?? `HTTP_${response.status}`;
+        const message = errPayload?.message ?? (typeof parsed === 'string' && parsed ? parsed : response.statusText);
+        recordTelemetry({
+          method: 'POST',
+          url,
+          requestBody: { filename: file.name, bytes: file.size, ...options },
+          responseBody: parsed,
+          status: response.status,
+          elapsedMs,
+          aborted: false,
+          error: message,
+        });
+        throw new ApiError(response.status, code, message);
+      }
+      recordTelemetry({
+        method: 'POST',
+        url,
+        requestBody: { filename: file.name, bytes: file.size, ...options },
+        responseBody: parsed,
+        status: response.status,
+        elapsedMs,
+        aborted: false,
+      });
+      return parsed as CreateSnapshotResponse;
+    } catch (err) {
+      if (err instanceof ApiError) {
+        throw err;
+      }
+      const message = err instanceof Error ? err.message : 'Dosya yükleme hatası';
+      throw new ApiError(0, 'UPLOAD_ERROR', message);
+    }
   },
 
   deleteSnapshot(snapshotId: string, signal?: AbortSignal): Promise<void> {

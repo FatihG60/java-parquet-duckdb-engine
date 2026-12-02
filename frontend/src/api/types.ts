@@ -74,11 +74,24 @@ export interface SnapshotSummary {
   sortByColumns: string[];
   columns: ColumnInfo[];
   createdAt: string;
+  expiresAt?: string | null;
 }
 
 export interface CreateSnapshotResponse extends SnapshotSummary {
   writeElapsedMs: number;
   rowsPerSecond: number;
+}
+
+export interface SnapshotJobStatus {
+  jobId: string;
+  name: string;
+  targetRows: number;
+  compression: string;
+  status: 'PENDING' | 'RUNNING' | 'READY' | 'FAILED';
+  snapshotId: string | null;
+  snapshot: CreateSnapshotResponse | null;
+  error: string | null;
+  createdAt: string;
 }
 
 export interface HealthResponse {
@@ -138,6 +151,7 @@ export interface GroupSnapshotRequest {
   filter?: FilterGroup;
   groupBy: string[];
   metrics: MetricSpec[];
+  having?: FilterNode;
   sort?: SortSpec[];
   limit?: number;
 }
@@ -264,6 +278,7 @@ export interface ExportJobStatus {
   error: string | null;
   downloadUrl: string | null;
   createdAt: string;
+  expiresAt?: string | null;
 }
 
 export interface ListExportJobsResponse {

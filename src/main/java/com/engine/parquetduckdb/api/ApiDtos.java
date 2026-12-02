@@ -32,10 +32,10 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -98,8 +98,24 @@ public final class ApiDtos {
             double compressionRatio,
             List<String> sortByColumns,
             List<ColumnInfo> columns,
-            Instant createdAt
+            Instant createdAt,
+            Instant expiresAt
     ) {
+        public SnapshotSummary(
+                String id,
+                String name,
+                long rowCount,
+                long fileSizeBytes,
+                long numRowGroups,
+                String compression,
+                double compressionRatio,
+                List<String> sortByColumns,
+                List<ColumnInfo> columns,
+                Instant createdAt
+        ) {
+            this(id, name, rowCount, fileSizeBytes, numRowGroups, compression,
+                    compressionRatio, sortByColumns, columns, createdAt, null);
+        }
     }
 
     public record SnapshotListResponse(List<SnapshotSummary> snapshots) {
@@ -126,6 +142,7 @@ public final class ApiDtos {
             List<String> sortByColumns,
             List<ColumnInfo> columns,
             Instant createdAt,
+            Instant expiresAt,
             long writeElapsedMs,
             double rowsPerSecond
     ) {
@@ -141,10 +158,27 @@ public final class ApiDtos {
                     s.sortByColumns(),
                     s.columns(),
                     s.createdAt(),
+                    s.expiresAt(),
                     writeElapsedMs,
                     rowsPerSecond
             );
         }
+    }
+
+    public record SnapshotJobStatus(
+            String jobId,
+            String name,
+            long targetRows,
+            String compression,
+            String status,
+            String snapshotId,
+            CreateSnapshotResponse snapshot,
+            String error,
+            Instant createdAt
+    ) {
+    }
+
+    public record SnapshotJobListResponse(List<SnapshotJobStatus> jobs) {
     }
 
     // --- Query, Search, Sort, Pagination ---
@@ -208,9 +242,20 @@ public final class ApiDtos {
             JsonNode filter,
             List<String> groupBy,
             List<MetricDto> metrics,
+            JsonNode having,
             List<SortDto> sort,
             Integer limit
     ) {
+        public GroupRequest(
+                SearchDto search,
+                JsonNode filter,
+                List<String> groupBy,
+                List<MetricDto> metrics,
+                List<SortDto> sort,
+                Integer limit
+        ) {
+            this(search, filter, groupBy, metrics, null, sort, limit);
+        }
     }
 
     public record GroupMetricMeta(String column, String agg, String alias) {
@@ -312,8 +357,25 @@ public final class ApiDtos {
             long elapsedMs,
             String error,
             String downloadUrl,
-            Instant createdAt
+            Instant createdAt,
+            Instant expiresAt
     ) {
+        public ExportJobStatus(
+                String jobId,
+                String snapshotId,
+                String format,
+                String filename,
+                String status,
+                long rowCount,
+                long bytesWritten,
+                long elapsedMs,
+                String error,
+                String downloadUrl,
+                Instant createdAt
+        ) {
+            this(jobId, snapshotId, format, filename, status, rowCount,
+                    bytesWritten, elapsedMs, error, downloadUrl, createdAt, null);
+        }
     }
 
     public record ExportJobListResponse(List<ExportJobStatus> jobs) {
@@ -479,11 +541,34 @@ public final class ApiDtos {
     }
 
     public static FilterNode toFilterNode(JsonNode node, Map<String, ColumnMeta> schemaByName) {
+        return parseFilterNode(node, col -> {
+            ColumnMeta meta = schemaByName.get(col);
+            if (meta == null) {
+                throw new IllegalArgumentException("Unknown or disallowed filter column: " + col);
+            }
+            return meta;
+        }, false);
+    }
+
+    private static FilterNode parseHavingNode(JsonNode node, Set<String> validOutputNames) {
+        return parseFilterNode(node, col -> {
+            if (!validOutputNames.contains(col)) {
+                throw new IllegalArgumentException("Unknown or disallowed HAVING column/alias: " + col);
+            }
+            return null;
+        }, true);
+    }
+
+    private static FilterNode parseFilterNode(
+            JsonNode node,
+            java.util.function.Function<String, ColumnMeta> columnValidator,
+            boolean isHaving
+    ) {
         if (node == null || node.isNull()) {
             return null;
         }
         if (!node.isObject()) {
-            throw new IllegalArgumentException("filter must be a JSON object");
+            throw new IllegalArgumentException((isHaving ? "having" : "filter") + " must be a JSON object");
         }
         if (node.isEmpty()) {
             return null;
@@ -509,7 +594,7 @@ public final class ApiDtos {
             }
             List<FilterNode> children = new ArrayList<>(childrenNode.size());
             for (JsonNode child : childrenNode) {
-                FilterNode parsedChild = toFilterNode(child, schemaByName);
+                FilterNode parsedChild = parseFilterNode(child, columnValidator, isHaving);
                 if (parsedChild != null) {
                     children.add(parsedChild);
                 }
@@ -523,10 +608,7 @@ public final class ApiDtos {
                 throw new IllegalArgumentException("FilterCondition requires non-blank 'column'");
             }
             String col = colNode.asText();
-            ColumnMeta meta = schemaByName.get(col);
-            if (meta == null) {
-                throw new IllegalArgumentException("Unknown or disallowed filter column: " + col);
-            }
+            ColumnMeta meta = columnValidator.apply(col);
 
             JsonNode opNode = node.get("op");
             if (opNode == null || !opNode.isTextual()) {
@@ -572,6 +654,7 @@ public final class ApiDtos {
         }
         List<String> groupBy = req.groupBy() == null ? List.of() : req.groupBy();
         List<MetricSpec> metrics = new ArrayList<>();
+        Set<String> validOutputNames = new LinkedHashSet<>(groupBy);
         if (req.metrics() != null) {
             for (MetricDto m : req.metrics()) {
                 if (m == null) {
@@ -586,11 +669,14 @@ public final class ApiDtos {
                 } catch (IllegalArgumentException e) {
                     throw new IllegalArgumentException("Invalid metric agg: " + m.agg());
                 }
-                metrics.add(new MetricSpec(m.column(), agg, m.alias()));
+                MetricSpec spec = new MetricSpec(m.column(), agg, m.alias());
+                metrics.add(spec);
+                validOutputNames.add(spec.effectiveAlias());
             }
         }
+        FilterNode having = parseHavingNode(req.having(), validOutputNames);
         List<SortSpec> sorts = toSortSpecs(req.sort());
-        return new GroupSpec(groupBy, metrics, sorts, req.limit());
+        return new GroupSpec(groupBy, metrics, having, sorts, req.limit());
     }
 
     public static int resolveFacetLimit(Integer limit) {

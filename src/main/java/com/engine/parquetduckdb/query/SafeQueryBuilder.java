@@ -18,12 +18,15 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /**
@@ -401,14 +404,16 @@ public final class SafeQueryBuilder {
         List<String> groupCols = validateColumns(groupSpec.groupBy());
         List<MetricSpec> metrics = groupSpec.metrics();
 
-        Set<String> validOutputNames = new LinkedHashSet<>(groupCols);
+        Map<String, String> outputExprByName = new LinkedHashMap<>();
         StringBuilder selectList = new StringBuilder();
 
         for (String col : groupCols) {
+            String quoted = quoteIdentifier(col);
+            outputExprByName.put(col, quoted);
             if (!selectList.isEmpty()) {
                 selectList.append(", ");
             }
-            selectList.append(quoteIdentifier(col));
+            selectList.append(quoted);
         }
 
         for (MetricSpec metric : metrics) {
@@ -416,22 +421,25 @@ public final class SafeQueryBuilder {
                 throw new IllegalArgumentException("MetricSpec must not be null");
             }
             String alias = validateAlias(metric.effectiveAlias());
-            if (!validOutputNames.add(alias)) {
+            if (outputExprByName.containsKey(alias)) {
                 throw new IllegalArgumentException("Duplicate groupBy/metric output name: " + alias);
             }
+            String metricExpr = compileMetricExpression(metric);
+            outputExprByName.put(alias, metricExpr);
             if (!selectList.isEmpty()) {
                 selectList.append(", ");
             }
-            selectList.append(compileMetricExpression(metric)).append(" AS ").append(quoteRawAlias(alias));
+            selectList.append(metricExpr).append(" AS ").append(quoteRawAlias(alias));
         }
 
         List<Object> params = new ArrayList<>();
+        ParamEmitter emitter = new ParamEmitter(params);
         StringBuilder sql = new StringBuilder("SELECT ")
                 .append(selectList)
                 .append(" FROM ")
                 .append(fromExpression);
 
-        appendWhere(sql, filter, null, List.of(), new ParamEmitter(params));
+        appendWhere(sql, filter, null, List.of(), emitter);
 
         if (!groupCols.isEmpty()) {
             sql.append(" GROUP BY ");
@@ -442,6 +450,8 @@ public final class SafeQueryBuilder {
                 sql.append(quoteIdentifier(groupCols.get(i)));
             }
         }
+
+        appendHaving(sql, groupSpec.having(), outputExprByName, emitter);
 
         List<SortSpec> sorts = groupSpec.sort();
         if (!sorts.isEmpty()) {
@@ -454,7 +464,7 @@ public final class SafeQueryBuilder {
                 if (s == null) {
                     throw new IllegalArgumentException("SortSpec must not be null");
                 }
-                if (!validOutputNames.contains(s.column())) {
+                if (!outputExprByName.containsKey(s.column())) {
                     throw new IllegalArgumentException("Unknown or disallowed group sort column: " + s.column());
                 }
                 sql.append(s.toSql(quoteRawAlias(s.column())));
@@ -481,26 +491,65 @@ public final class SafeQueryBuilder {
     }
 
     /**
-     * Builds a parameterized {@code SELECT COUNT(*)} over distinct groups for {@link GroupSpec}.
+     * Builds a parameterized {@code SELECT COUNT(*)} over distinct groups for {@link GroupSpec},
+     * honoring any {@code HAVING} predicate.
      */
     public BuiltQuery buildGroupCountQuery(String fromExpression, FilterNode filter, GroupSpec groupSpec) {
         validateFromExpression(fromExpression);
         Objects.requireNonNull(groupSpec, "groupSpec must not be null");
         List<String> groupCols = validateColumns(groupSpec.groupBy());
-        if (groupCols.isEmpty()) {
+
+        Map<String, String> outputExprByName = new LinkedHashMap<>();
+        for (String col : groupCols) {
+            outputExprByName.put(col, quoteIdentifier(col));
+        }
+        for (MetricSpec metric : groupSpec.metrics()) {
+            if (metric != null) {
+                String alias = validateAlias(metric.effectiveAlias());
+                outputExprByName.putIfAbsent(alias, compileMetricExpression(metric));
+            }
+        }
+
+        if (groupCols.isEmpty() && groupSpec.having() == null) {
             return new BuiltQuery("SELECT 1", List.of());
         }
+
         List<Object> params = new ArrayList<>();
+        ParamEmitter emitter = new ParamEmitter(params);
         StringBuilder inner = new StringBuilder("SELECT 1 FROM ").append(fromExpression);
-        appendWhere(inner, filter, null, List.of(), new ParamEmitter(params));
-        inner.append(" GROUP BY ");
-        for (int i = 0; i < groupCols.size(); i++) {
-            if (i > 0) {
-                inner.append(", ");
+        appendWhere(inner, filter, null, List.of(), emitter);
+        if (!groupCols.isEmpty()) {
+            inner.append(" GROUP BY ");
+            for (int i = 0; i < groupCols.size(); i++) {
+                if (i > 0) {
+                    inner.append(", ");
+                }
+                inner.append(quoteIdentifier(groupCols.get(i)));
             }
-            inner.append(quoteIdentifier(groupCols.get(i)));
         }
+        appendHaving(inner, groupSpec.having(), outputExprByName, emitter);
         return new BuiltQuery("SELECT COUNT(*) FROM (" + inner + ") AS _grp_cnt", params);
+    }
+
+    private void appendHaving(
+            StringBuilder sql,
+            FilterNode having,
+            Map<String, String> outputExprByName,
+            ValueEmitter emitter
+    ) {
+        if (having == null) {
+            return;
+        }
+        String havingSql = compileFilterNode(having, emitter, true, col -> {
+            String expr = outputExprByName.get(col);
+            if (expr == null) {
+                throw new IllegalArgumentException("Unknown or disallowed HAVING column/alias: " + col);
+            }
+            return expr;
+        });
+        if (!havingSql.isEmpty()) {
+            sql.append(" HAVING ").append(havingSql);
+        }
     }
 
     private String compileMetricExpression(MetricSpec metric) {
@@ -676,11 +725,20 @@ public final class SafeQueryBuilder {
     }
 
     private String compileFilterNode(FilterNode node, ValueEmitter emitter, boolean isRoot) {
+        return compileFilterNode(node, emitter, isRoot, this::quoteIdentifier);
+    }
+
+    private String compileFilterNode(
+            FilterNode node,
+            ValueEmitter emitter,
+            boolean isRoot,
+            Function<String, String> columnResolver
+    ) {
         if (node == null) {
             return "";
         }
         if (node instanceof FilterCondition cond) {
-            return compileCondition(cond, emitter);
+            return compileCondition(cond, emitter, columnResolver);
         }
         if (node instanceof FilterGroup group) {
             if (group.isEmpty()) {
@@ -692,7 +750,7 @@ public final class SafeQueryBuilder {
 
             List<String> parts = new ArrayList<>(group.children().size());
             for (FilterNode child : group.children()) {
-                String compiled = compileFilterNode(child, emitter, false);
+                String compiled = compileFilterNode(child, emitter, false, columnResolver);
                 if (!compiled.isEmpty()) {
                     parts.add(compiled);
                 }
@@ -709,8 +767,12 @@ public final class SafeQueryBuilder {
         throw new IllegalArgumentException("Unsupported FilterNode: " + node.getClass().getName());
     }
 
-    private String compileCondition(FilterCondition cond, ValueEmitter emitter) {
-        String col = quoteIdentifier(cond.column());
+    private String compileCondition(
+            FilterCondition cond,
+            ValueEmitter emitter,
+            Function<String, String> columnResolver
+    ) {
+        String col = columnResolver.apply(cond.column());
         List<Object> vals = cond.values();
         StringBuilder sb = new StringBuilder();
 

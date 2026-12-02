@@ -15,6 +15,7 @@ import { apiClient } from '../../api/client.ts';
 import type {
   FilterCondition,
   FilterGroup,
+  FilterOp,
   GroupSnapshotRequest,
   GroupSnapshotResponse,
   MetricAgg,
@@ -24,6 +25,22 @@ import type {
   SnapshotSummary,
   SortDir,
 } from '../../api/types.ts';
+
+interface HavingRuleDraft {
+  id: string;
+  column: string;
+  op: Extract<FilterOp, 'GT' | 'GTE' | 'LT' | 'LTE' | 'EQ' | 'NEQ'>;
+  value: string;
+}
+
+const HAVING_OPS: Array<{ op: HavingRuleDraft['op']; label: string }> = [
+  { op: 'GTE', label: '>=' },
+  { op: 'GT', label: '>' },
+  { op: 'LTE', label: '<=' },
+  { op: 'LT', label: '<' },
+  { op: 'EQ', label: '=' },
+  { op: 'NEQ', label: '!=' },
+];
 
 export interface GroupAggregateViewProps {
   snapshot: SnapshotSummary | null;
@@ -104,6 +121,7 @@ export function GroupAggregateView({
   const [sortColumn, setSortColumn] = useState<string>('siparis_sayisi');
   const [sortDir, setSortDir] = useState<SortDir>('DESC');
   const [limit, setLimit] = useState<number>(100);
+  const [havingRules, setHavingRules] = useState<HavingRuleDraft[]>([]);
 
   // Keep groupBy & metrics valid when snapshot columns change
   useEffect(() => {
@@ -163,11 +181,29 @@ export function GroupAggregateView({
       alias: resolvedOutputs.metricAliases[idx],
     }));
 
+    const validOutSet = new Set(resolvedOutputs.allOutputNames);
+    const compiledHavingConditions: FilterCondition[] = [];
+    for (const rule of havingRules) {
+      if (!validOutSet.has(rule.column)) continue;
+      const trimmed = rule.value.trim();
+      if (!trimmed) continue;
+      const num = Number(trimmed);
+      compiledHavingConditions.push({
+        column: rule.column,
+        op: rule.op,
+        values: [Number.isFinite(num) ? num : trimmed],
+      });
+    }
+
     return {
       search: search && search.term.trim().length > 0 ? search : undefined,
       filter: filter.children.length > 0 ? filter : undefined,
       groupBy,
       metrics: sanitizedMetrics,
+      having:
+        compiledHavingConditions.length > 0
+          ? { operator: 'AND', children: compiledHavingConditions }
+          : undefined,
       sort: effectiveSortColumn
         ? [{ column: effectiveSortColumn, dir: sortDir, nulls: 'NULLS_LAST' }]
         : undefined,
@@ -178,6 +214,8 @@ export function GroupAggregateView({
     filter,
     groupBy,
     metrics,
+    havingRules,
+    resolvedOutputs.allOutputNames,
     resolvedOutputs.metricAliases,
     effectiveSortColumn,
     sortDir,
@@ -435,6 +473,103 @@ export function GroupAggregateView({
             </div>
           </div>
         </div>
+
+        {/* HAVING Metric Filter Bar */}
+        <div className="pt-2 border-t border-[#1E2230]/70 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-medium text-[#9499A6] whitespace-nowrap">
+            HAVING (Grup Filtresi):
+          </span>
+          {havingRules.map((rule) => (
+            <div
+              key={rule.id}
+              className="flex items-center gap-1 bg-[#161922] border border-[#2A2F40] rounded px-1.5 py-0.5"
+            >
+              <select
+                value={
+                  resolvedOutputs.allOutputNames.includes(rule.column)
+                    ? rule.column
+                    : (resolvedOutputs.metricAliases[0] ?? '')
+                }
+                onChange={(e) =>
+                  setHavingRules((prev) =>
+                    prev.map((r) => (r.id === rule.id ? { ...r, column: e.target.value } : r))
+                  )
+                }
+                aria-label="HAVING alanı"
+                className="h-6 bg-transparent text-[11px] font-mono-code text-[#ECEEF2] focus:outline-none"
+              >
+                {resolvedOutputs.allOutputNames.map((name) => (
+                  <option key={name} value={name} className="bg-[#161922]">
+                    {name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={rule.op}
+                onChange={(e) =>
+                  setHavingRules((prev) =>
+                    prev.map((r) =>
+                      r.id === rule.id
+                        ? { ...r, op: e.target.value as HavingRuleDraft['op'] }
+                        : r
+                    )
+                  )
+                }
+                aria-label="HAVING operatörü"
+                className="h-6 bg-transparent text-[11px] font-mono-code text-[#3B82F6] focus:outline-none"
+              >
+                {HAVING_OPS.map((o) => (
+                  <option key={o.op} value={o.op} className="bg-[#161922] text-[#ECEEF2]">
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={rule.value}
+                onChange={(e) =>
+                  setHavingRules((prev) =>
+                    prev.map((r) => (r.id === rule.id ? { ...r, value: e.target.value } : r))
+                  )
+                }
+                placeholder="10000"
+                aria-label="HAVING eşik değeri"
+                className="h-6 w-24 px-1.5 bg-[#0F1117] border border-[#2A2F40] rounded text-[11px] font-mono-code tabular-nums text-[#ECEEF2] focus:outline-none focus:border-[#3B82F6]"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  setHavingRules((prev) => prev.filter((r) => r.id !== rule.id))
+                }
+                aria-label="HAVING kuralını kaldır"
+                className="p-0.5 text-[#636875] hover:text-red-400 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" strokeWidth={1.5} />
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            onClick={() => {
+              const defaultCol =
+                resolvedOutputs.metricAliases[0] ?? resolvedOutputs.allOutputNames[0] ?? '';
+              if (!defaultCol) return;
+              setHavingRules((prev) => [
+                ...prev,
+                {
+                  id: `${Date.now()}-${prev.length}`,
+                  column: defaultCol,
+                  op: 'GTE',
+                  value: '1000',
+                },
+              ]);
+            }}
+            className="h-6 px-2 rounded border border-[#2A2F40] bg-[#161922] hover:bg-[#1C202B] text-[11px] text-[#9499A6] hover:text-[#ECEEF2] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+          >
+            <Plus className="w-3 h-3 text-[#3B82F6]" strokeWidth={1.5} />
+            <span>HAVING Kuralı Ekle</span>
+          </button>
+        </div>
       </div>
 
       {/* Results Header Info */}
@@ -590,7 +725,7 @@ export function GroupAggregateView({
                             e.stopPropagation();
                             handleRowDrillDown(bucket);
                           }}
-                          className="h-6 px-2 rounded border border-[#2A2F40] bg-[#161922] hover:bg-[#192338] hover:border-[#3B82F6]/60 text-[11px] text-[#ECEEF2] inline-flex items-center gap-1 cursor-pointer"
+                          className="h-6 px-2 rounded border border-[#2A2F40] bg-[#161922] hover:bg-[#192338] hover:border-[#3B82F6]/60 text-[11px] text-[#ECEEF2] whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
                         >
                           <span>Detaya İn</span>
                           <ArrowUpRight className="w-3 h-3 text-[#3B82F6]" strokeWidth={1.5} />

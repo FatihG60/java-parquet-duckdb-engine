@@ -3,16 +3,27 @@ package com.engine.parquetduckdb.query;
 import java.util.List;
 
 /**
- * Immutable specification for DuckDB {@code GROUP BY} aggregation queries.
+ * Immutable specification for DuckDB {@code GROUP BY} aggregation queries,
+ * with optional {@code HAVING} filter on grouped/aggregated output aliases.
  */
 public record GroupSpec(
         List<String> groupBy,
         List<MetricSpec> metrics,
+        FilterNode having,
         List<SortSpec> sort,
         Integer limit
 ) {
     public static final int DEFAULT_LIMIT = 500;
     public static final int MAX_LIMIT = 10_000;
+
+    public GroupSpec(
+            List<String> groupBy,
+            List<MetricSpec> metrics,
+            List<SortSpec> sort,
+            Integer limit
+    ) {
+        this(groupBy, metrics, null, sort, limit);
+    }
 
     public GroupSpec {
         groupBy = groupBy == null ? List.of() : List.copyOf(groupBy);

@@ -319,11 +319,14 @@ flowchart LR
 | Yöntem & Yol | Açıklama | Önemli İstek / Yanıt Alanları |
 | :--- | :--- | :--- |
 | `GET /api/health` | Motor ve sunucu sağlık durumu | `{ status, duckDbVersion, javaVersion, availableProcessors, snapshotCount }` |
-| `GET /api/snapshots` | Kayıtlı Parquet snapshot listesi | `{ snapshots: SnapshotSummary[] }` (`rowCount`, `fileSizeBytes`, `numRowGroups`, `compression`, `compressionRatio`, `columns`) |
+| `GET /api/snapshots` | Kayıtlı Parquet snapshot listesi | `{ snapshots: SnapshotSummary[] }` (`rowCount`, `fileSizeBytes`, `numRowGroups`, `compression`, `compressionRatio`, `columns`, `expiresAt?`) |
 | `POST /api/snapshots` | Yeni sentetik snapshot üret (`201`) | İstek: `{ name?, rowCount?, sortBy?, rowGroupSize?, compression? }` → Yanıt: `SnapshotSummary + { writeElapsedMs, rowsPerSecond }` |
+| `POST /api/snapshots/jobs` | Büyük sentetik snapshot üretimini arka planda başlat (`202`) | `SnapshotJobStatus` (`PENDING` → `RUNNING` → `READY` \| `FAILED`, `snapshotId`, `snapshot`) |
+| `GET /api/snapshots/jobs/{jobId}` | Asenkron snapshot üretim işinin durumunu sorgula | `SnapshotJobStatus` |
+| `POST /api/snapshots/upload` | Yerel `.parquet`, `.xlsx` veya `.csv` dosyasını yükle (`201`) | Ham gövde (`<= 100 MB`) + `X-File-Name` (URL-encoded), opsiyonel `X-Snapshot-Name`, `X-Sheet-Name` |
 | `DELETE /api/snapshots/{id}` | Snapshot sil (`204 No Content`) | Son kalan snapshot silinmek istenirse güvenli hata döner |
 | `POST /api/snapshots/{id}/query` | Projeksiyon, arama, filtre, sıralama ve sayfalama | İstek: `{ columns?, search?, filter?, sort?, pagination: { mode: "KEYSET"\|"OFFSET", limit, offset?, cursor? }, includeFilteredCount?, includeExplain? }` → Yanıt: `{ rows, columns, nextCursor, hasMore, totalUnfilteredRows, totalFilteredRows, elapsedMs, mode, explainPlan? }` |
-| `POST /api/snapshots/{id}/group` | Dinamik `GROUP BY` ve metrik toplama | İstek: `{ search?, filter?, groupBy, metrics: [{ column, agg, alias? }], sort?, limit? }` (`COUNT`, `COUNT_DISTINCT`, `SUM`, `AVG`, `MIN`, `MAX`) → Yanıt: `{ buckets, groupBy, metrics, totalGroups, elapsedMs }` |
+| `POST /api/snapshots/{id}/group` | Dinamik `GROUP BY ... HAVING` ve metrik toplama | İstek: `{ search?, filter?, groupBy, metrics: [{ column, agg, alias? }], having?, sort?, limit? }` (`COUNT`, `COUNT_DISTINCT`, `SUM`, `AVG`, `MIN`, `MAX`) → Yanıt: `{ buckets, groupBy, metrics, totalGroups, elapsedMs }` |
 | `POST /api/snapshots/{id}/facets` | Sütun bazlı tekil değer frekansları | İstek: `{ column, search?, filter?, limit? }` → Yanıt: `{ column, facets: [{ value, count }], elapsedMs }` |
 | `GET /api/snapshots/{id}/metadata` | Parquet dosya içi fiziksel yapı ve istatistikler | `{ overview, schema: ColumnMeta[], rowGroups: RowGroupStats[] }` |
 | `POST /api/snapshots/{id}/export` | O(1) RAM doğrudan akışlı dosya indirme | İstek: `{ columns?, search?, filter?, sort?, format, sheetName?, autoSplitSheets?, filename? }` → `Content-Disposition`, `X-Export-Rows`, `X-Export-Ms` |
@@ -332,7 +335,14 @@ flowchart LR
 | `GET /api/exports/{jobId}` | Tekil iş durumunu sorgula | `ExportJobStatus` (`rowCount`, `bytesWritten`, `elapsedMs`, `downloadUrl`) |
 | `GET /api/exports/{jobId}/download` | Tamamlanan asenkron dışa aktarım dosyasını indir | `Content-Disposition: attachment` dosya akışı |
 
-> Hata durumunda tüm endpoint'ler standart `{ error, message }` JSON gövdesi döner (`400` geçersiz sütun/operatör/SQLi girişimi, `404` bilinmeyen snapshot/iş).
+> Hata durumunda tüm endpoint'ler standart `{ error, message }` JSON gövdesi döner (`400` geçersiz sütun/operatör/SQLi girişimi, `401` API anahtarı eksik/geçersiz, `403` sahip izolasyonu ihlali, `404` bilinmeyen snapshot/iş).
+
+#### Güvenlik, CORS ve TTL Yapılandırma Bayrakları (`ParquetApiServer`)
+
+- `--api-key=<secret>` (veya `PARQUET_API_KEY`): `/api/health` dışındaki tüm uç noktalar için `X-API-Key` veya `Authorization: Bearer <secret>` doğrulaması açar (`401`).
+- `--allowed-origins=<o1,o2>` (veya `PARQUET_ALLOWED_ORIGINS`): Dinamik `Origin` başlığını doğrular; eşleşmeyen kökenlere `Access-Control-Allow-Origin` basılmaz.
+- `--enforce-owner` (veya `PARQUET_ENFORCE_OWNER=true`): `X-User-Id` başlığı üzerinden kullanıcı bazlı snapshot/export izolasyonu (`403`) uygular.
+- `--snapshot-ttl-seconds=<sn>` / `--export-ttl-seconds=<sn>`: Geçici snapshot ve export işlerinin arka plan `ScheduledExecutorService` ile otomatik disk+bellek temizliğini ayarlar (`orders-250k` seed muaf).
 
 ### React Workbench Özellikleri (`frontend/src/`)
 
@@ -365,9 +375,11 @@ npm run dev
 
 ### Güncel Full-Stack Test ve E2E Doğrulama Özeti
 
-- **Maven `clean test`:** **37/37 test geçti** (`0` hata, `0` başarısız, `0` atlanan, `6.669 s`, Java 25 bytecode):
+- **Maven `clean test`:** **42/42 test geçti** (`0` hata, `0` başarısız, `0` atlanan, Java 25 bytecode):
   - `DatabaseToParquetPathsTest` (**4/4**): Yol 1 SQLite `ATTACH`, Yol 2 parametreli streaming JDBC + bağlantı durumu geri yükleme, Yol 3 5-parçalı & out-of-core merge-sort ve PostgreSQL/MySQL doğrulamaları
-  - `ParquetApiServerTest` (**8/8**): tüm REST endpoint'leri, `fastexcel-reader` ile `.xlsx` doğrulama, asenkron iş yaşam döngüsü, `GROUP BY`, arama+filtre+sıralama+keyset, `EXPLAIN` ve `400` SQLi reddi
+  - `ParquetApiServerTest` (**8/8**): temel REST endpoint'leri, `fastexcel-reader` ile `.xlsx` doğrulama, asenkron iş yaşam döngüsü, `GROUP BY`, arama+filtre+sıralama+keyset, `EXPLAIN` ve `400` SQLi reddi
+  - `ParquetApiProductionHardeningTest` (**5/5**): `GROUP BY ... HAVING`, `.parquet`/`.xlsx`/`.csv` gerçek dosya yükleme, asenkron snapshot üretim işi (`202`), periyodik TTL disk temizliği ve API Key (`401`) / sıkı CORS / sahip izolasyonu (`403`)
   - Çekirdek motor testleri (**25/25**): `ParquetWriteDeepTest` (`8`), `ParquetReadFilterPreviewTest` (`7`), `StreamingExportTest` (`4`), `XlsxSupportTest` (`6`)
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** `Temurin JDK 25` üzerinde `mvn -B clean test` ve `Node 22` üzerinde `npx tsc --noEmit` + `npm run build` doğrulama hatları.
 - **Frontend Derleme (`frontend/`):** `npx tsc --noEmit` ve `npm run build` (`tsc -b && vite build`) **0 hata** ile tamamlandı (`dist/index.html` `0.52 kB`, CSS `28.35 kB`, JS `478.93 kB`).
 - **Canlı Proxy E2E (`127.0.0.1:8085` + `vite preview` `127.0.0.1:5173`):** `GET /` (`200`), `GET /api/health` (`OK`, `DuckDB v2.0.1`), `GET /api/snapshots` (`orders-250k`, `250.000` satır, `5` row group, `7.551.360 B`), `POST /query` (`KEYSET` sayfa 1 & 2 çakışmasız, `totalFilteredRows=117.940/250.000`, `32 ms`, `EXPLAIN`), `POST /group` (`17 ms`), `POST /facets` (`6 ms`), `GET /metadata` (`65` row-group sütun istatistiği, `1.44x` oran), `POST /export` (`XLSX` `PK` imzası, `500` satır, `4 ms`) ve `POST /export/jobs` (`CSV_TURKISH_EXCEL` `READY` → `8.911 B` indirme) canlı olarak doğrulandı.
